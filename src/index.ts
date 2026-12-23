@@ -3,7 +3,9 @@ import { CONFIG } from "./config.ts";
 import { DocumentProcessor } from "./documentProcessor.ts";
 import { type PretrainedOptions } from "@huggingface/transformers";
 import { Neo4jVectorStore } from "@langchain/community/vectorstores/neo4j_vector";
-import { displayResults } from "./util.ts";
+import { ChatOpenAI } from "@langchain/openai";
+import { AI } from "./ai.ts";
+import { writeFile, mkdir } from "node:fs/promises";
 
 let _neo4jVectorStore = null
 
@@ -28,6 +30,20 @@ try {
         model: CONFIG.embedding.modelName,
         pretrainedOptions: CONFIG.embedding.pretrainedOptions as PretrainedOptions
     })
+
+    // natural language processing (nlp) model for question answering
+    const nlpModel = new ChatOpenAI({
+        temperature: CONFIG.openRouter.temperature,
+        maxRetries: CONFIG.openRouter.maxRetries,
+        modelName: CONFIG.openRouter.nlpModel,
+        openAIApiKey: CONFIG.openRouter.apiKey,
+        configuration: {
+            baseURL: CONFIG.openRouter.url,
+            defaultHeaders: CONFIG.openRouter.defaultHeaders
+        }
+
+    })
+
     // const response = await embeddings.embedQuery(
     //     "JavaScript"
     // )
@@ -53,24 +69,53 @@ try {
     console.log("🔍 ETAPA 2: Executando buscas por similaridade...\n");
     const questions = [
         "O que são tensores e como são representados em JavaScript?",
-        "Como converter objetos JavaScript em tensores?",
-        "O que é normalização de dados e por que é necessária?",
-        "Como funciona uma rede neural no TensorFlow.js?",
-        "O que significa treinar uma rede neural?",
-        "o que é hot enconding e quando usar?"
+        // "Como converter objetos JavaScript em tensores?",
+        // "O que é normalização de dados e por que é necessária?",
+        // "Como funciona uma rede neural no TensorFlow.js?",
+        // "O que significa treinar uma rede neural?",
+        // "o que é hot enconding e quando usar?"
     ]
 
-    for (const question of questions) {
+    const ai = new AI({
+        debugLog: console.log,
+        vectorStore: _neo4jVectorStore,
+        nlpModel: nlpModel,
+        promptConfig: CONFIG.promptConfig,
+        templateText: CONFIG.templateText,
+        topK: CONFIG.similarity.topK
+    })
+
+    for (const index in questions) {
+        const question = questions[index];
         console.log(`\n${'='.repeat(80)}`);
         console.log(`📌 PERGUNTA: ${question}`);
         console.log('='.repeat(80));
 
-        const results = await _neo4jVectorStore.similaritySearch(
-            question,
-            CONFIG.similarity.topK
-        )
-        displayResults(results)
-        // console.log(results)
+        const result = await ai.answerQuestion(question!) as
+            | { error?: string; answer?: string }
+            | undefined;
+
+        if (!result) {
+            console.error("❌ Erro ao processar a pergunta: resultado indefinido");
+            continue;
+        }
+
+        if (result.error) {
+            console.error(`❌ Erro ao processar a pergunta: ${result.error}`);
+            continue;
+        }
+
+        if (result.answer === undefined) {
+            console.error("❌ Erro ao processar a pergunta: resposta indefinida");
+            continue;
+        }
+
+        console.log(`\n💡 Resposta: ${result.answer}`);
+        await mkdir(CONFIG.output.anwswersFolder, { recursive: true });
+        const fileName = `${CONFIG.output.anwswersFolder}/${CONFIG.output.fileName}-${index}-${Date.now()}.md`;
+
+        await writeFile(fileName, result.answer, "utf-8");
+        console.log(`✅ Resposta salva em: ${fileName}`);
     }
 
 
